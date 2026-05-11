@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Phân Tích Cao Độ Giọng Nói (Praat-style)</title>
+</head>
+<body>
+
+  <h1>🎙️ Phân Tích Pitch – Thang Thanh Điệu Tiếng Trung</h1>
+  <p>Ghi âm từng chữ Hán riêng lẻ. T sẽ được tính hoàn toàn tự động từ Pitch.</p>
+
+  <hr>
+
+  <h2>⚙️ Cài đặt</h2>
+  <table border="1" cellpadding="6">
+    <tr>
+      <td>Quãng giọng (Tìm YIN Hz):</td>
+      <td>
+        <select id="voiceType" onchange="applyVoicePreset()">
+          <option value="male">Nam (75–300 Hz)</option>
+          <option value="female">Nữ (100–500 Hz)</option>
+        </select>
+        <br>
+        <small>Min: <input type="number" id="pitchMin" value="75" style="width: 50px;"> Hz | Max: <input type="number" id="pitchMax" value="300" style="width: 50px;"> Hz</small>
+      </td>
+    </tr>
+    <tr>
+      <td><b>Nguồn chuẩn hóa (Tính T):</b></td>
+      <td>
+        <input type="radio" name="tSource" id="tAuto" value="auto" checked>
+        <label for="tAuto">Tự động lấy P10/P90 của chữ này làm Min/Max (Khuyên dùng cho thanh 2, 3, 4)</label><br>
+        <input type="radio" name="tSource" id="tFixed" value="fixed">
+        <label for="tFixed">Dùng Min/Max cài đặt ở trên (Khuyên dùng cho thanh 1)</label>
+      </td>
+    </tr>
+    <tr>
+      <td>Tên chữ Hán:</td>
+      <td><input type="text" id="hanziLabel" placeholder="VD: 你, thanh 4..." size="20"></td>
+    </tr>
+  </table>
+
+  <script>
+    function applyVoicePreset() {
+      const vt = document.getElementById('voiceType').value;
+      if (vt === 'male') {
+        document.getElementById('pitchMin').value = 75;
+        document.getElementById('pitchMax').value = 300;
+      } else {
+        document.getElementById('pitchMin').value = 100;
+        document.getElementById('pitchMax').value = 500;
+      }
+    }
+  </script>
+
+  <hr>
+
+  <h2>🎤 Ghi Âm</h2>
+  <p>Trạng thái: <strong id="statusText">Chưa ghi</strong></p>
+
+  <button id="btnRecord" onclick="startRecording()">▶ Bắt đầu ghi</button>
+  <button id="btnStop" onclick="stopRecording()" disabled>⏹ Dừng ghi</button>
+
+  <br><br>
+
+  <div id="audioPlayback"></div>
+
+  <hr>
+
+  <h2>📊 Kết Quả Phân Tích</h2>
+  <div id="resultArea">
+    <p><em>Chưa có dữ liệu. Ghi âm và nhấn "Phân tích" để xem kết quả.</em></p>
+  </div>
+
+  <hr>
+
+  <h2>📋 Lịch Sử Phân Tích</h2>
+  <table id="historyTable" border="1" cellpadding="6">
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Chữ Hán</th>
+        <th>P10 (Hz | T)</th>
+        <th>P40 (Hz | T)</th>
+        <th>P50 (Hz | T)</th>
+        <th>P80 (Hz | T)</th>
+        <th>P90 (Hz | T)</th>
+        <th>T (đầu)</th>
+        <th>T (cuối)</th>
+        <th>Xóa</th>
+      </tr>
+    </thead>
+    <tbody id="historyBody">
+    </tbody>
+  </table>
+
+  <br>
+  <button onclick="clearHistory()">🗑 Xóa lịch sử</button>
+  <button onclick="exportCSV()">💾 Xuất CSV</button>
+
+  <!-- ===== CORE SCRIPTS ===== -->
+  <script>
+    // ========== STATE ==========
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let currentAudioBlob = null;
+    let audioContext = null;
+    let historyData = [];
+    let recordCounter = 0;
+
+    // ========== RECORDING ==========
+    async function startRecording() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 44100 } });
+        audioChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+        mediaRecorder.onstop = onRecordingStop;
+        mediaRecorder.start(100);
+        document.getElementById('btnRecord').disabled = true;
+        document.getElementById('btnStop').disabled = false;
+        document.getElementById('statusText').innerText = '🔴 Đang ghi âm...';
+      } catch (err) {
+        alert('Không truy cập được microphone: ' + err.message);
+      }
+    }
+
+    function stopRecording() {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+        mediaRecorder.stream.getTracks().forEach(t => t.stop());
+      }
+      document.getElementById('btnRecord').disabled = false;
+      document.getElementById('btnStop').disabled = true;
+      document.getElementById('statusText').innerText = '⏳ Đang xử lý...';
+    }
+
+    function onRecordingStop() {
+      currentAudioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+      const url = URL.createObjectURL(currentAudioBlob);
+
+      const playbackDiv = document.getElementById('audioPlayback');
+      playbackDiv.innerHTML = '<b>Nghe lại:</b><br><audio controls src="' + url + '"></audio><br><br>' +
+        '<button onclick="analyzeAudio()">🔍 Phân tích Pitch & Tính T</button>';
+
+      document.getElementById('statusText').innerText = '✅ Ghi xong. Nhấn "Phân tích Pitch & Tính T".';
+    }
+
+    // ========== PITCH ANALYSIS ==========
+    async function analyzeAudio() {
+      if (!currentAudioBlob) { alert('Chưa có file ghi âm.'); return; }
+
+      document.getElementById('statusText').innerText = '⏳ Đang phân tích pitch...';
+      document.getElementById('resultArea').innerHTML = '<p>Đang tính toán...</p>';
+
+      try {
+        const arrayBuffer = await currentAudioBlob.arrayBuffer();
+        audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 });
+        const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+
+        const channelData = audioBuffer.getChannelData(0);
+        const sampleRate = audioBuffer.sampleRate;
+
+        const yinMin = parseFloat(document.getElementById('pitchMin').value) || 75;
+        const yinMax = parseFloat(document.getElementById('pitchMax').value) || 300;
+
+        const pitchFrames = extractPitchFrames(channelData, sampleRate, yinMin, yinMax);
+
+        if (pitchFrames.length === 0) {
+          document.getElementById('resultArea').innerHTML =
+            '<p><b>⚠️ Không phát hiện được pitch.</b> Kiểm tra đoạn ghi âm có bị im lặng hoặc chỉnh sai khoảng Hz không.</p>';
+          document.getElementById('statusText').innerText = '❌ Không phát hiện pitch';
+          return;
+        }
+
+        pitchFrames.sort((a, b) => a - b);
+
+        const p10 = percentile(pitchFrames, 10);
+        const p40 = percentile(pitchFrames, 40);
+        const p50 = percentile(pitchFrames, 50);
+        const p80 = percentile(pitchFrames, 80);
+        const p90 = percentile(pitchFrames, 90);
+
+        // ==== LỰA CHỌN NGUỒN TÍNH T ====
+        let calcMin, calcMax;
+        const isAuto = document.getElementById('tAuto').checked;
+        if (isAuto) {
+            calcMin = p10; // Lấy đúng P10 của giọng làm min
+            calcMax = p90; // Lấy đúng P90 của giọng làm max
+        } else {
+            calcMin = yinMin;
+            calcMax = yinMax;
+        }
+
+        // Tránh chia cho 0 nếu giọng phẳng tuyệt đối (vd thanh 1 cực chuẩn)
+        if (calcMax - calcMin < 1) { 
+            calcMax = calcMin + 1; 
+        }
+
+        // T values được tính trực tiếp từ pitch (p10/p90)
+        const tP10 = hzToT(p10, calcMin, calcMax);
+        const tP40 = hzToT(p40, calcMin, calcMax);
+        const tP50 = hzToT(p50, calcMin, calcMax);
+        const tP80 = hzToT(p80, calcMin, calcMax);
+        const tP90 = hzToT(p90, calcMin, calcMax);
+
+        // Contour (start/end)
+        const segLen = Math.floor(pitchFrames.length / 5);
+        const startPitches = pitchFrames.slice(0, Math.max(segLen, 1));
+        const endPitches = pitchFrames.slice(Math.max(pitchFrames.length - segLen, 0));
+        const startHz = startPitches.reduce((s,v)=>s+v,0)/startPitches.length;
+        const endHz = endPitches.reduce((s,v)=>s+v,0)/endPitches.length;
+        const tStart = hzToT(startHz, calcMin, calcMax);
+        const tEnd = hzToT(endHz, calcMin, calcMax);
+
+        const label = document.getElementById('hanziLabel').value || ('Chữ #' + (++recordCounter));
+
+        // Display
+        document.getElementById('resultArea').innerHTML =
+          '<h3>Kết quả: ' + label + '</h3>' +
+          '<p style="color:blue;"><i>Công thức chuẩn hóa đang dùng Min = ' + calcMin.toFixed(1) + ' Hz và Max = ' + calcMax.toFixed(1) + ' Hz</i></p>' +
+          '<table border="1" cellpadding="6">' +
+          '<tr><td><b>P10</b></td><td>' + p10.toFixed(1) + ' Hz → <b>T = ' + tP10.toFixed(2) + '</b></td></tr>' +
+          '<tr><td><b>P40</b></td><td>' + p40.toFixed(1) + ' Hz → <b>T = ' + tP40.toFixed(2) + '</b></td></tr>' +
+          '<tr><td><b>P50</b></td><td>' + p50.toFixed(1) + ' Hz → <b>T = ' + tP50.toFixed(2) + '</b></td></tr>' +
+          '<tr><td><b>P80</b></td><td>' + p80.toFixed(1) + ' Hz → <b>T = ' + tP80.toFixed(2) + '</b></td></tr>' +
+          '<tr><td><b>P90</b></td><td>' + p90.toFixed(1) + ' Hz → <b>T = ' + tP90.toFixed(2) + '</b></td></tr>' +
+          '<tr><td>T đầu đoạn</td><td>' + tStart.toFixed(2) + '</td></tr>' +
+          '<tr><td>T cuối đoạn</td><td>' + tEnd.toFixed(2) + '</td></tr>' +
+          '</table>' +
+          '<br><button onclick="addToHistory(' +
+            JSON.stringify({label, p10, p40, p50, p80, p90, tP10, tP40, tP50, tP80, tP90, tStart, tEnd}).replace(/"/g, '&quot;') +
+          ')">➕ Thêm vào lịch sử</button>';
+
+        drawContour(pitchFrames, sampleRate, calcMin, calcMax);
+        document.getElementById('statusText').innerText = '✅ Phân tích xong';
+
+      } catch (err) {
+        document.getElementById('resultArea').innerHTML = '<p>Lỗi phân tích: ' + err.message + '</p>';
+        document.getElementById('statusText').innerText = '❌ Lỗi';
+        console.error(err);
+      }
+    }
+
+    // ========== YIN AUTOCORRELATION PITCH DETECTION ==========
+    function extractPitchFrames(samples, sampleRate, fMin, fMax) {
+      const frameSize = 2048;
+      const hopSize = 512;
+      const minPeriod = Math.floor(sampleRate / fMax);
+      const maxPeriod = Math.floor(sampleRate / fMin);
+      const pitches = [];
+
+      for (let start = 0; start + frameSize <= samples.length; start += hopSize) {
+        const frame = samples.slice(start, start + frameSize);
+        const rms = Math.sqrt(frame.reduce((s, v) => s + v * v, 0) / frameSize);
+        if (rms < 0.01) continue; 
+
+        const pitch = yinPitch(frame, sampleRate, minPeriod, maxPeriod);
+        if (pitch > 0) pitches.push(pitch);
+      }
+      return pitches;
+    }
+
+    function yinPitch(frame, sampleRate, minPeriod, maxPeriod) {
+      const N = frame.length;
+      const halfN = Math.floor(N / 2);
+      const diff = new Float32Array(halfN);
+
+      for (let tau = 1; tau < halfN; tau++) {
+        let s = 0;
+        for (let j = 0; j < halfN; j++) {
+          const d = frame[j] - frame[j + tau];
+          s += d * d;
+        }
+        diff[tau] = s;
+      }
+
+      const cmnd = new Float32Array(halfN);
+      cmnd[0] = 1;
+      let runSum = 0;
+      for (let tau = 1; tau < halfN; tau++) {
+        runSum += diff[tau];
+        cmnd[tau] = runSum === 0 ? 0 : diff[tau] * tau / runSum;
+      }
+
+      const threshold = 0.1;
+      let bestTau = -1;
+      for (let tau = minPeriod; tau <= Math.min(maxPeriod, halfN - 1); tau++) {
+        if (cmnd[tau] < threshold) {
+          while (tau + 1 < halfN && cmnd[tau + 1] < cmnd[tau]) tau++;
+          bestTau = tau;
+          break;
+        }
+      }
+
+      if (bestTau < 0) {
+        let minVal = Infinity;
+        for (let tau = minPeriod; tau <= Math.min(maxPeriod, halfN - 1); tau++) {
+          if (cmnd[tau] < minVal) { minVal = cmnd[tau]; bestTau = tau; }
+        }
+        if (minVal > 0.5) return -1;
+      }
+
+      if (bestTau > 0 && bestTau < halfN - 1) {
+        const s0 = cmnd[bestTau - 1], s1 = cmnd[bestTau], s2 = cmnd[bestTau + 1];
+        const denom = 2 * s1 - s0 - s2;
+        if (denom !== 0) {
+          bestTau += (s0 - s2) / (2 * denom);
+        }
+      }
+
+      return sampleRate / bestTau;
+    }
+
+    // ========== STATS ==========
+    function percentile(sorted, p) {
+      if (sorted.length === 0) return 0;
+      const idx = (p / 100) * (sorted.length - 1);
+      const lo = Math.floor(idx), hi = Math.ceil(idx);
+      if (lo === hi) return sorted[lo];
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+    }
+
+    function hzToT(hz, min, max) {
+      if (!hz || hz <= 0 || min <= 0 || max <= min) return 0;
+      let tValue = (Math.log10(hz) - Math.log10(min)) / (Math.log10(max) - Math.log10(min)) * 5;
+      // Trả về T, dù giá trị có thể ngoài khoảng 0-5 nếu dùng Min/Max cố định
+      return tValue; 
+    }
+
+    // ========== CANVAS CONTOUR ==========
+    function drawContour(pitchFrames, sampleRate, calcMin, calcMax) {
+      let canvas = document.getElementById('pitchCanvas');
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.id = 'pitchCanvas';
+        canvas.width = 600;
+        canvas.height = 200;
+        canvas.style.border = '1px solid black';
+        document.getElementById('resultArea').appendChild(document.createElement('br'));
+        document.getElementById('resultArea').appendChild(document.createTextNode('Đường biểu diễn T theo thời gian:'));
+        document.getElementById('resultArea').appendChild(document.createElement('br'));
+        document.getElementById('resultArea').appendChild(canvas);
+      }
+
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#f8f8f8';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.strokeStyle = '#ccc';
+      ctx.setLineDash([4, 4]);
+      for (let t = 1; t <= 5; t++) {
+        const y = canvas.height - (t / 5) * canvas.height;
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+        ctx.fillStyle = '#999';
+        ctx.fillText('T=' + t, 4, y - 2);
+      }
+      ctx.setLineDash([]);
+
+      if (pitchFrames.length < 2) return;
+      ctx.strokeStyle = 'blue';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < pitchFrames.length; i++) {
+        const x = (i / (pitchFrames.length - 1)) * canvas.width;
+        let tVal = hzToT(pitchFrames[i], calcMin, calcMax);
+        tVal = Math.max(0, Math.min(5, tVal)); // Cắt gọn để không vẽ tràn canvas
+        const y = canvas.height - (tVal / 5) * canvas.height;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    // ========== HISTORY ==========
+    function addToHistory(data) {
+      historyData.push(data);
+      renderHistory();
+    }
+
+    function renderHistory() {
+      const tbody = document.getElementById('historyBody');
+      tbody.innerHTML = '';
+      historyData.forEach((d, i) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML =
+          '<td>' + (i + 1) + '</td>' +
+          '<td>' + d.label + '</td>' +
+          '<td>' + (d.p10 ? d.p10.toFixed(1) + ' | ' + d.tP10.toFixed(2) : '–') + '</td>' +
+          '<td>' + (d.p40 ? d.p40.toFixed(1) + ' | ' + d.tP40.toFixed(2) : '–') + '</td>' +
+          '<td>' + (d.p50 ? d.p50.toFixed(1) + ' | ' + d.tP50.toFixed(2) : '–') + '</td>' +
+          '<td>' + (d.p80 ? d.p80.toFixed(1) + ' | ' + d.tP80.toFixed(2) : '–') + '</td>' +
+          '<td>' + (d.p90 ? d.p90.toFixed(1) + ' | ' + d.tP90.toFixed(2) : '–') + '</td>' +
+          '<td>' + (d.tStart ? d.tStart.toFixed(2) : '–') + '</td>' +
+          '<td>' + (d.tEnd ? d.tEnd.toFixed(2) : '–') + '</td>' +
+          '<td><button onclick="removeHistory(' + i + ')">✕</button></td>';
+        tbody.appendChild(tr);
+      });
+    }
+
+    function removeHistory(i) {
+      historyData.splice(i, 1);
+      renderHistory();
+    }
+
+    function clearHistory() {
+      if (confirm('Xóa toàn bộ lịch sử?')) {
+        historyData = [];
+        renderHistory();
+      }
+    }
+
+    function exportCSV() {
+      if (historyData.length === 0) { alert('Chưa có dữ liệu.'); return; }
+      
+      let csv = 'STT,Chữ Hán,P10 (Hz),T10,P40 (Hz),T40,P50 (Hz),T50,P80 (Hz),T80,P90 (Hz),T90,T đầu,T cuối\n';
+      
+      historyData.forEach((d, i) => {
+        csv += [
+          i + 1,
+          d.label,
+          d.p10 ? d.p10.toFixed(1) : '',
+          d.tP10 ? d.tP10.toFixed(2) : '',
+          d.p40 ? d.p40.toFixed(1) : '',
+          d.tP40 ? d.tP40.toFixed(2) : '',
+          d.p50 ? d.p50.toFixed(1) : '',
+          d.tP50 ? d.tP50.toFixed(2) : '',
+          d.p80 ? d.p80.toFixed(1) : '',
+          d.tP80 ? d.tP80.toFixed(2) : '',
+          d.p90 ? d.p90.toFixed(1) : '',
+          d.tP90 ? d.tP90.toFixed(2) : '',
+          d.tStart ? d.tStart.toFixed(2) : '',
+          d.tEnd ? d.tEnd.toFixed(2) : ''
+        ].join(',') + '\n';
+      });
+      const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'pitch_analysis.csv';
+      a.click();
+    }
+  </script>
+
+</body>
+</html>
